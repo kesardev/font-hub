@@ -153,6 +153,30 @@ def _walk(root: Path):
             continue
 
 
+def list_dirs(root: Path | None = None) -> list[str]:
+    base = root or FONT_ROOT
+    result: list[str] = []
+
+    def walk(folder: Path, prefix: str) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if entry.is_symlink() or entry.name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    rel = f"{prefix}/{entry.name}" if prefix else entry.name
+                    result.append(rel)
+                    walk(Path(entry.path), rel)
+            except OSError:
+                continue
+
+    walk(base, "")
+    return sorted(result)
+
+
 def hash_file(path: Path) -> tuple[str, str, str]:
     md5 = hashlib.md5()
     sha1 = hashlib.sha1()

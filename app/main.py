@@ -135,7 +135,7 @@ def version_info():
 def stats():
     conn = db.connect()
     try:
-        return db.get_stats(conn)
+        return db.get_stats(conn, fonts.list_dirs())
     finally:
         conn.close()
 
@@ -144,9 +144,25 @@ def stats():
 def tree():
     conn = db.connect()
     try:
-        return db.build_tree(conn)
+        return db.build_tree(conn, fonts.list_dirs())
     finally:
         conn.close()
+
+
+class FolderCreateBody(BaseModel):
+    parent: str = ""
+    name: str
+
+
+@app.post("/api/folders")
+def create_folder(body: FolderCreateBody):
+    try:
+        rel = upload.create_folder(body.parent, body.name)
+    except upload.FolderExists as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except upload.UploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "created", "path": rel}
 
 
 @app.get("/api/fonts")
@@ -248,7 +264,7 @@ def upload_preflight(body: PreflightBody):
 
 
 @app.post("/api/upload")
-async def upload_file(request: Request, path: str = "", name: str = ""):
+async def upload_file(request: Request, path: str = "", name: str = "", preserve: bool = False):
     if fonts.scan_state.snapshot()["running"]:
         raise HTTPException(status_code=409, detail="扫描进行中，请稍后再上传")
     length = request.headers.get("content-length")
@@ -256,6 +272,17 @@ async def upload_file(request: Request, path: str = "", name: str = ""):
         raise HTTPException(status_code=413, detail=f"文件超过 {upload.MAX_UPLOAD_MB} MB 限制")
     tmp = None
     try:
+        if upload.is_archive_name(name):
+            tmp, size = await upload.save_archive_stream(request)
+            finalizer = upload.finalize_sevenzip if upload.is_sevenzip_name(name) else upload.finalize_archive
+            return await run_in_threadpool(
+                finalizer,
+                tmp,
+                path,
+                name,
+                size,
+                preserve,
+            )
         tmp, size, md5, sha1, sha256 = await upload.save_stream(request, path, name)
         return await run_in_threadpool(
             upload.finalize,

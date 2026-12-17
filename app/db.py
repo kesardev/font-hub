@@ -219,8 +219,11 @@ def list_fonts(
     where = ["f.present=1"]
     params: list = []
     if path:
-        where.append("f.rel_path LIKE ? ESCAPE '!'")
-        params.append(_like(path) + "/%")
+        base = path.strip("/")
+        if base:
+            where.append("f.rel_path LIKE ? ESCAPE '!' AND instr(substr(f.rel_path, ?), '/') = 0")
+            params.append(_like(base) + "/%")
+            params.append(len(base) + 2)
     tokens = [item for item in re.split(r"[\s,，、]+", q.strip()) if item][:8]
     for token in tokens:
         needle = "%" + _like(token) + "%"
@@ -276,7 +279,7 @@ def list_fonts(
     }
 
 
-def build_tree(conn: sqlite3.Connection) -> dict:
+def build_tree(conn: sqlite3.Connection, folders=None) -> dict:
     rows = conn.execute("SELECT rel_path, size FROM fonts WHERE present=1").fetchall()
     root = {"name": "全部", "path": "", "count": 0, "size": 0, "children": {}}
     for row in rows:
@@ -292,6 +295,16 @@ def build_tree(conn: sqlite3.Connection) -> dict:
             )
             child["count"] += 1
             child["size"] += size
+            node = child
+    for rel in folders or []:
+        node = root
+        for part in rel.split("/"):
+            if not part:
+                continue
+            child = node["children"].setdefault(
+                part,
+                {"name": part, "path": "", "count": 0, "size": 0, "children": {}},
+            )
             node = child
 
     def finalize(node: dict, parent_path: str | None) -> dict:
@@ -312,7 +325,7 @@ def count_nodes(node: dict) -> int:
     return 1 + sum(count_nodes(child) for child in node["children"])
 
 
-def get_stats(conn: sqlite3.Connection) -> dict:
+def get_stats(conn: sqlite3.Connection, folders=None) -> dict:
     row = conn.execute(
         "SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS size, "
         "SUM(CASE WHEN parse_status='error' THEN 1 ELSE 0 END) AS errors "
@@ -332,7 +345,7 @@ def get_stats(conn: sqlite3.Connection) -> dict:
             "FROM fonts WHERE present=1 GROUP BY ext ORDER BY count DESC"
         )
     ]
-    tree = build_tree(conn)
+    tree = build_tree(conn, folders)
     return {
         "count": row["count"],
         "size": row["size"],

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FontHub · 字体库</title>
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <link rel="stylesheet" href="/static/style.css?v=12">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg?v=6">
 </head>
 <body>
@@ -41,7 +41,13 @@
   </div>
   <main class="layout">
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-title"><span>文件夹</span><button id="sidebarToggle" class="icon-btn" type="button" title="收起文件夹" aria-label="收起文件夹">«</button></div>
+      <div class="sidebar-title">
+        <span>文件夹</span>
+        <div class="sidebar-title-actions">
+          <button id="newFolderBtn" class="icon-btn" type="button" title="新建文件夹" aria-label="新建文件夹">＋</button>
+          <button id="sidebarToggle" class="icon-btn" type="button" title="收起文件夹" aria-label="收起文件夹">«</button>
+        </div>
+      </div>
       <div id="tree" class="tree"></div>
     </aside>
     <section class="content">
@@ -144,15 +150,23 @@
         <button id="uploadClose" class="icon-btn" aria-label="关闭">×</button>
       </div>
       <div class="modal-body">
-        <div class="upload-target">目标文件夹：<code id="uploadTarget">/</code></div>
+        <div class="upload-target">
+          <label for="uploadTargetSelect">目标文件夹</label>
+          <select id="uploadTargetSelect" class="select upload-path-select"></select>
+          <button id="uploadNewFolder" class="btn ghost" type="button">新建文件夹</button>
+        </div>
         <div class="dropzone" id="dropzone">
           <div class="drop-title">拖入字体文件</div>
-          <div class="drop-sub">支持 .ttf / .otf / .ttc / .woff / .woff2；文件夹上传会保留相对路径</div>
+          <div class="drop-sub">支持 .ttf / .otf / .ttc / .woff / .woff2 与 .zip / .7z / .rar 压缩包；文件夹上传默认不创建新目录</div>
           <div class="drop-actions">
-            <label class="btn ghost">选择文件<input id="fileInput" type="file" multiple accept=".ttf,.otf,.ttc,.woff,.woff2" hidden></label>
+            <label class="btn ghost">选择文件<input id="fileInput" type="file" multiple accept=".ttf,.otf,.ttc,.woff,.woff2,.zip,.7z,.rar" hidden></label>
             <label class="btn ghost">选择文件夹<input id="folderInput" type="file" webkitdirectory directory multiple hidden></label>
           </div>
         </div>
+        <label class="check upload-create-option">
+          <input id="uploadCreateFolder" type="checkbox"> 创建新文件夹（保留文件夹结构）
+        </label>
+        <p class="muted upload-create-hint">不勾选时，所选文件夹或压缩包里的字体会直接上传到目标文件夹；勾选后会在目标文件夹内按原文件夹/压缩包结构创建目录。</p>
         <div class="upload-toolbar">
           <label class="check"><input id="applyAll" type="checkbox"> 对全部重名冲突应用相同选择</label>
           <button id="uploadStart" class="btn primary" disabled>开始上传</button>
@@ -212,6 +226,26 @@
     </div>
   </div>
   <div id="toast" class="toast" hidden></div>
-  <script src="/static/app.js?v=7"></script>
+  <div class="modal-backdrop" id="folderModal" hidden>
+    <div class="modal-card modal-small">
+      <div class="modal-head">
+        <div>
+          <div class="drawer-kicker">文件夹</div>
+          <h2>新建文件夹</h2>
+        </div>
+        <button id="folderClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" id="folderParentHint">位置：/</p>
+        <input id="folderName" class="folder-input" type="text" maxlength="255" placeholder="输入文件夹名称" autocomplete="off">
+        <p class="muted" id="folderHint">文件夹会创建在“位置”所示的目录下；名称不能包含 / 或反斜杠，也不能以 . 开头。</p>
+        <div class="upload-toolbar">
+          <button id="folderCancel" class="btn ghost" type="button">取消</button>
+          <button id="folderConfirm" class="btn primary" type="button">创建</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

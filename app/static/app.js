@@ -15,10 +15,16 @@ var state = {
   listToken: 0,
   duplicates: false,
   sidebarCollapsed: false,
+  treeCollapsed: {},
   hash: null,
   hashTimer: null,
   uploading: false,
   uploadPlan: [],
+  uploadTarget: "",
+  uploadCreateFolders: false,
+  uploadToken: 0,
+  folderParent: "",
+  folderForUpload: false,
   previewSettings: null,
   previewTexts: {},
   previewCoverage: null,
@@ -142,8 +148,18 @@ function renderTree() {
     $("tree").innerHTML = "";
     return;
   }
-  var html = "<button class=\"tree-item" + (state.path === "" ? " active" : "") + "\" data-path=\"\"><span class=\"tree-name\">全部字体</span><span class=\"tree-count\">" + root.count + "</span></button>";
-  html += renderTreeNodes(root.children || [], "");
+  var hasChildren = !!(root.children && root.children.length);
+  var collapsed = hasChildren && !!state.treeCollapsed[""];
+  var html = "<div class=\"tree-group tree-root\"><div class=\"tree-row\">";
+  if (hasChildren) {
+    html += "<button type=\"button\" class=\"tree-toggle\" data-toggle=\"\" aria-label=\"" + (collapsed ? "展开根目录" : "折叠根目录") + "\" aria-expanded=\"" + (collapsed ? "false" : "true") + "\">" + (collapsed ? "▸" : "▾") + "</button>";
+  } else {
+    html += "<span class=\"tree-toggle tree-toggle-placeholder\" aria-hidden=\"true\">▸</span>";
+  }
+  html += "<button class=\"tree-item" + (state.path === "" ? " active" : "") + "\" data-path=\"\"><span class=\"tree-name\">全部字体</span><span class=\"tree-count\">" + root.count + "</span></button>";
+  html += "</div>";
+  html += "<div class=\"tree-children tree-root-children\"" + (collapsed ? " hidden" : "") + ">" + renderTreeNodes(root.children || [], "") + "</div>";
+  html += "</div>";
   $("tree").innerHTML = html;
 }
 
@@ -151,28 +167,74 @@ function renderTreeNodes(nodes, parentPath) {
   var html = "";
   nodes.forEach(function (node) {
     var path = parentPath ? parentPath + "/" + node.name : node.name;
+    var hasChildren = !!(node.children && node.children.length);
+    var collapsed = hasChildren && !!state.treeCollapsed[path];
     html += "<div class=\"tree-group\">";
-    html += "<button class=\"tree-item" + (state.path === path ? " active" : "") + "\" data-path=\"" + esc(path) + "\"><span class=\"tree-name\">▸ " + esc(node.name) + "</span><span class=\"tree-count\">" + node.count + "</span></button>";
-    if (node.children && node.children.length) {
-      html += "<div class=\"tree-children\">" + renderTreeNodes(node.children, path) + "</div>";
+    html += "<div class=\"tree-row\">";
+    if (hasChildren) {
+      html += "<button type=\"button\" class=\"tree-toggle\" data-toggle=\"" + esc(path) + "\" aria-label=\"" + (collapsed ? "展开 " : "折叠 ") + esc(node.name) + "\" aria-expanded=\"" + (collapsed ? "false" : "true") + "\">" + (collapsed ? "▸" : "▾") + "</button>";
+    } else {
+      html += "<span class=\"tree-toggle tree-toggle-placeholder\" aria-hidden=\"true\">▸</span>";
+    }
+    html += "<button class=\"tree-item" + (state.path === path ? " active" : "") + "\" data-path=\"" + esc(path) + "\"><span class=\"tree-name\">" + esc(node.name) + "</span><span class=\"tree-count\">" + node.count + "</span></button>";
+    html += "</div>";
+    if (hasChildren) {
+      html += "<div class=\"tree-children\"" + (collapsed ? " hidden" : "") + ">" + renderTreeNodes(node.children, path) + "</div>";
     }
     html += "</div>";
   });
   return html;
 }
 
+function saveTreeCollapsed() {
+  try {
+    localStorage.setItem("fontHub.treeCollapsed", JSON.stringify(state.treeCollapsed));
+  } catch (err) {}
+}
+
+function toggleTreeFolder(path) {
+  if (typeof path !== "string") return;
+  if (state.treeCollapsed[path]) {
+    delete state.treeCollapsed[path];
+  } else {
+    state.treeCollapsed[path] = true;
+  }
+  saveTreeCollapsed();
+  renderTree();
+}
+
+function expandTreePath(path) {
+  if (!path) return;
+  var changed = false;
+  if (state.treeCollapsed[""]) {
+    delete state.treeCollapsed[""];
+    changed = true;
+  }
+  var parts = String(path).split("/");
+  var current = "";
+  for (var i = 0; i < parts.length; i++) {
+    current = current ? current + "/" + parts[i] : parts[i];
+    if (state.treeCollapsed[current]) {
+      delete state.treeCollapsed[current];
+      changed = true;
+    }
+  }
+  if (changed) saveTreeCollapsed();
+}
+
 function renderList() {
   var tbody = $("fontRows");
   var empty = $("empty");
-  if (!state.items.length) {
+  var folders = currentSubfolders();
+  if (!state.items.length && !folders.length) {
     tbody.innerHTML = "";
     empty.hidden = false;
-    $("emptyText").textContent = state.q || state.path ? "当前筛选条件下没有字体。" : "点击右上角“扫描字体”开始索引。";
+    $("emptyText").textContent = state.q ? "当前筛选条件下没有字体。" : state.path ? "当前文件夹为空。" : "点击右上角“扫描字体”开始索引。";
     updateBatchBar();
     return;
   }
   empty.hidden = true;
-  var html = "";
+  var html = renderFolderRows(folders);
   state.items.forEach(function (item) {
     var family = item.family || "—";
     var sub = item.subfamily ? "<div class=\"muted\">" + esc(item.subfamily) + "</div>" : "";
@@ -202,6 +264,59 @@ function renderList() {
   tbody.innerHTML = html;
   updateBatchBar();
   updateSortHeaders();
+}
+
+function findTreeNode(node, path) {
+  if (!node) return null;
+  if ((node.path || "") === path) return node;
+  var children = node.children || [];
+  for (var i = 0; i < children.length; i++) {
+    var found = findTreeNode(children[i], path);
+    if (found) return found;
+  }
+  return null;
+}
+
+function currentSubfolders() {
+  if (!state.path || state.duplicates || !state.tree) return [];
+  var node = findTreeNode(state.tree, state.path);
+  if (!node) return [];
+  var dirs = (node.children || []).slice();
+  var query = (state.q || "").trim().toLowerCase();
+  if (query) {
+    var tokens = query.split(/[\s,，、]+/).filter(Boolean);
+    dirs = dirs.filter(function (dir) {
+      var name = String(dir.name || "").toLowerCase();
+      return tokens.every(function (token) { return name.indexOf(token) !== -1; });
+    });
+  }
+  dirs.sort(function (a, b) {
+    var an = String(a.name || "").toLowerCase();
+    var bn = String(b.name || "").toLowerCase();
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
+  return dirs;
+}
+
+function renderFolderRows(folders) {
+  var html = "";
+  folders.forEach(function (dir) {
+    var path = dir.path || dir.name;
+    var count = Number(dir.count || 0);
+    html += '<tr class="dir-row" data-dir="' + esc(path) + '">';
+    html += '<td class="select-cell"></td>';
+    html += '<td><button type="button" class="file-link folder-link" data-dir="' + esc(path) + '">' + esc(dir.name) + '</button><div class="path">' + esc(path) + '</div></td>';
+    html += '<td class="muted">—</td>';
+    html += '<td><span class="badge">目录</span></td>';
+    html += '<td class="num muted">—</td>';
+    html += '<td class="muted">—</td>';
+    html += '<td class="muted">—</td>';
+    html += '<td class="muted">—</td>';
+    html += '<td class="num muted">—</td>';
+    html += '<td class="muted">' + (count ? count + " 个字体" : "空目录") + '</td>';
+    html += '</tr>';
+  });
+  return html;
 }
 
 function renderPager() {
@@ -453,6 +568,12 @@ function bindEvents() {
   try {
     state.sidebarCollapsed = localStorage.getItem("fontHub.sidebarCollapsed") === "1";
   } catch (err) {}
+  try {
+    var savedTree = JSON.parse(localStorage.getItem("fontHub.treeCollapsed") || "{}");
+    if (savedTree && typeof savedTree === "object" && !Array.isArray(savedTree)) {
+      state.treeCollapsed = savedTree;
+    }
+  } catch (err) {}
   applySidebarState();
   $("sidebarToggle").addEventListener("click", function () { setSidebarCollapsed(true); });
   $("sidebarShow").addEventListener("click", function () { setSidebarCollapsed(false); });
@@ -497,6 +618,32 @@ function bindEvents() {
   $("uploadStart").addEventListener("click", startUpload);
   $("uploadModal").addEventListener("click", function (event) {
     if (event.target === $("uploadModal")) closeUpload();
+  });
+  $("uploadTargetSelect").addEventListener("change", function () {
+    state.uploadTarget = this.value || "";
+    replanUpload();
+  });
+  $("uploadCreateFolder").addEventListener("change", function () {
+    state.uploadCreateFolders = this.checked;
+    replanUpload();
+  });
+  $("uploadNewFolder").addEventListener("click", function () {
+    openFolderModal(state.uploadTarget, true);
+  });
+  $("newFolderBtn").addEventListener("click", function () {
+    openFolderModal(state.path, false);
+  });
+  $("folderClose").addEventListener("click", closeFolderModal);
+  $("folderCancel").addEventListener("click", closeFolderModal);
+  $("folderConfirm").addEventListener("click", confirmCreateFolder);
+  $("folderModal").addEventListener("click", function (event) {
+    if (event.target === $("folderModal")) closeFolderModal();
+  });
+  $("folderName").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      confirmCreateFolder();
+    }
   });
   $("fileInput").addEventListener("change", function (event) {
     addUploadFiles(event.target.files);
@@ -575,6 +722,11 @@ function bindEvents() {
     }
   });
   $("tree").addEventListener("click", function (event) {
+    var toggle = event.target.closest("[data-toggle]");
+    if (toggle) {
+      toggleTreeFolder(toggle.getAttribute("data-toggle"));
+      return;
+    }
     var button = event.target.closest(".tree-item");
     if (!button) return;
     state.path = button.getAttribute("data-path") || "";
@@ -583,6 +735,16 @@ function bindEvents() {
     loadFonts();
   });
   $("fontRows").addEventListener("click", function (event) {
+    var dirRow = event.target.closest("[data-dir]");
+    if (dirRow) {
+      var dirPath = dirRow.getAttribute("data-dir") || "";
+      expandTreePath(dirPath);
+      state.path = dirPath;
+      state.page = 1;
+      renderTree();
+      loadFonts();
+      return;
+    }
     var rowDelete = event.target.closest("[data-delete-row]");
     if (rowDelete) {
       openDeleteModal(Number(rowDelete.getAttribute("data-delete-row")));
@@ -635,6 +797,7 @@ function bindEvents() {
       closeSettings();
       closeRecycle();
       closeDeleteModal();
+      closeFolderModal();
     }
   });
   document.addEventListener("click", function (event) {
@@ -747,6 +910,28 @@ async function stopHash() {
   }
 }
 
+function uploadFolderOptions(nodes, out) {
+  (nodes || []).forEach(function (node) {
+    var path = node.path || node.name;
+    out.push({ path: path, label: "/" + path });
+    uploadFolderOptions(node.children, out);
+  });
+}
+
+function fillUploadTargets() {
+  var select = $("uploadTargetSelect");
+  var options = [{ path: "", label: "根目录 /" }];
+  if (state.tree) uploadFolderOptions(state.tree.children || [], options);
+  var known = options.some(function (opt) { return opt.path === state.uploadTarget; });
+  if (!known) state.uploadTarget = "";
+  var html = "";
+  options.forEach(function (opt) {
+    html += '<option value="' + esc(opt.path) + '">' + esc(opt.label) + "</option>";
+  });
+  select.innerHTML = html;
+  select.value = state.uploadTarget;
+}
+
 function openUpload() {
   if (state.scan && state.scan.running) {
     showToast("扫描进行中，请稍后再上传", "error");
@@ -754,10 +939,15 @@ function openUpload() {
   }
   state.uploadPlan = [];
   state.uploading = false;
+  state.uploadTarget = state.path || "";
+  state.uploadCreateFolders = false;
+  state.uploadToken++;
   $("uploadModal").hidden = false;
-  $("uploadTarget").textContent = state.path ? "/" + state.path : "/";
+  fillUploadTargets();
+  $("uploadCreateFolder").checked = false;
   $("uploadList").innerHTML = '<div class="muted">尚未选择文件</div>';
   $("uploadSummary").hidden = true;
+  $("uploadOverall").hidden = true;
   $("uploadStart").disabled = true;
   $("applyAll").checked = false;
   $("fileInput").value = "";
@@ -770,6 +960,81 @@ function closeUpload() {
     return;
   }
   $("uploadModal").hidden = true;
+  state.uploadToken++;
+}
+
+function openFolderModal(parent, forUpload) {
+  state.folderParent = parent || "";
+  state.folderForUpload = !!forUpload;
+  $("folderParentHint").textContent = "位置：" + (state.folderParent ? "/" + state.folderParent : "/");
+  $("folderHint").textContent = "文件夹会创建在“位置”所示的目录下；名称不能包含 / 或反斜杠，也不能以 . 开头。";
+  $("folderName").value = "";
+  $("folderConfirm").disabled = false;
+  $("folderModal").hidden = false;
+  setTimeout(function () { $("folderName").focus(); }, 0);
+}
+
+function closeFolderModal() {
+  $("folderModal").hidden = true;
+}
+
+async function confirmCreateFolder() {
+  var name = $("folderName").value.trim();
+  if (!name) {
+    $("folderHint").textContent = "请输入文件夹名称。";
+    $("folderName").focus();
+    return;
+  }
+  $("folderConfirm").disabled = true;
+  try {
+    var data = await fetchJSON("/api/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent: state.folderParent, name: name })
+    });
+    $("folderModal").hidden = true;
+    showToast("已创建文件夹 /" + data.path);
+    var results = await Promise.all([fetchJSON("/api/stats"), fetchJSON("/api/tree")]);
+    state.stats = results[0];
+    state.tree = results[1];
+    expandTreePath(data.path);
+    renderStats();
+    renderTree();
+    if (state.folderForUpload) {
+      state.uploadTarget = data.path;
+      fillUploadTargets();
+      replanUpload();
+    } else {
+      state.path = data.path;
+      state.page = 1;
+      renderTree();
+      await loadFonts();
+    }
+  } catch (err) {
+    $("folderHint").textContent = err.message;
+  } finally {
+    $("folderConfirm").disabled = false;
+  }
+}
+
+function uploadEntryName(p) {
+  var rel = p.relName || (p.file ? p.file.name : "");
+  if (state.uploadCreateFolders && rel.indexOf("/") !== -1) return rel;
+  return p.file ? p.file.name : rel;
+}
+
+function applyUploadNames() {
+  state.uploadPlan.forEach(function (p) {
+    p.name = uploadEntryName(p);
+  });
+}
+
+function replanUpload() {
+  if (state.uploading || !state.uploadPlan.length) return;
+  applyUploadNames();
+  renderUploadPlan();
+  updateUploadStart();
+  runUploadPreflight();
 }
 
 function addUploadFiles(files) {
@@ -778,7 +1043,8 @@ function addUploadFiles(files) {
   state.uploadPlan = list.map(function (file) {
     return {
       file: file,
-      name: file.webkitRelativePath || file.name,
+      relName: file.webkitRelativePath || file.name,
+      name: "",
       size: file.size,
       status: "checking",
       message: "检查中",
@@ -787,6 +1053,7 @@ function addUploadFiles(files) {
       uploadName: null
     };
   });
+  applyUploadNames();
   state.uploading = false;
   $("uploadSummary").hidden = true;
   $("uploadOverall").hidden = true;
@@ -798,6 +1065,18 @@ function addUploadFiles(files) {
 }
 
 async function runUploadPreflight() {
+  if (!state.uploadPlan.length) return;
+  var token = ++state.uploadToken;
+  state.uploadPlan.forEach(function (p) {
+    p.status = "checking";
+    p.message = "检查中";
+    p.percent = 0;
+    p.result = null;
+    p.uploadName = null;
+    p.archiveItems = null;
+  });
+  renderUploadPlan();
+  updateUploadStart();
   try {
     var files = state.uploadPlan.map(function (p) {
       return { name: p.name, size: p.size };
@@ -805,8 +1084,9 @@ async function runUploadPreflight() {
     var data = await fetchJSON("/api/upload/preflight", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: state.path, files: files })
+      body: JSON.stringify({ path: state.uploadTarget, files: files })
     });
+    if (token !== state.uploadToken) return;
     data.files.forEach(function (result, index) {
       var p = state.uploadPlan[index];
       if (!p) return;
@@ -819,12 +1099,13 @@ async function runUploadPreflight() {
         p.message = "同名文件已存在";
       } else {
         p.status = "ok";
-        p.message = "就绪";
+        p.message = result.archive ? "就绪（将解压压缩包）" : "就绪";
       }
     });
     renderUploadPlan();
     updateUploadStart();
   } catch (err) {
+    if (token !== state.uploadToken) return;
     showToast("预检失败：" + err.message, "error");
   }
 }
@@ -854,9 +1135,15 @@ function renderUploadPlan() {
   }
   var html = "";
   state.uploadPlan.forEach(function (p, index) {
-    var cls = p.status === "uploaded" ? (p.parseFailed ? "warn" : "ok") : p.status === "error" ? "err" : p.status === "skipped" ? "warn" : p.status === "parsing" ? "parsing" : "";
+    var archiveWarn = !!(p.archiveItems && p.archiveItems.some(function (item) {
+      return item.status !== "uploaded" || item.parse_status === "error";
+    }));
+    var cls = p.status === "uploaded" ? (p.parseFailed || archiveWarn ? "warn" : "ok") : p.status === "error" ? "err" : p.status === "skipped" ? "warn" : p.status === "parsing" ? "parsing" : "";
     html += '<div class="upload-row">';
     html += '<div><div class="upload-name" title="' + esc(p.name) + '">' + esc(p.name) + '</div><div class="upload-meta">' + formatBytes(p.size);
+    if (p.result && p.result.target_path) {
+      html += ' · 目标 /' + esc(p.result.target_path);
+    }
     if (p.status === "conflict" && p.result && p.result.existing) {
       html += ' · 已存在：' + esc(p.result.existing.rel_path);
     } else if (p.message && (p.status === "skipped" || p.status === "invalid" || p.status === "error")) {
@@ -882,6 +1169,30 @@ function renderUploadPlan() {
     var label = p.status === "checking" ? "检查中" : p.status === "uploading" ? "上传中 " + (p.percent || 0) + "%" : p.message;
     html += '<div class="upload-status ' + cls + '"><span data-status="' + index + '">' + esc(label) + '</span><div class="upload-progress"><div data-progress="' + index + '" style="width:' + (p.percent || 0) + '%"></div></div></div>';
     html += '</div>';
+    if (p.archiveItems && p.archiveItems.length) {
+      html += '<div class="archive-items">';
+      p.archiveItems.forEach(function (item) {
+        var itemCls = item.status === "uploaded" ? (item.parse_status === "error" ? "warn" : "ok") : item.status === "skipped_duplicate" ? "warn" : "err";
+        var itemLabel = item.status === "uploaded" ? (item.parse_status === "error" ? "解析失败" : (item.renamed ? "重命名入库" : "已入库")) : item.status === "skipped_duplicate" ? "重复跳过" : "失败";
+        var shown = item.rel_path || item.source || item.name || "";
+        var extra = "";
+        if (item.status === "uploaded") {
+          if (item.parse_status === "error") {
+            extra = item.parse_error ? "：" + item.parse_error : "";
+          } else {
+            if (item.family) extra += " · " + item.family;
+            if (item.version) extra += " · " + item.version;
+          }
+          if (item.renamed && item.renamed_from) extra += "（原名 " + item.renamed_from + "）";
+        } else if (item.status === "skipped_duplicate") {
+          extra = " · 已存在 " + (item.existing_path || "");
+        } else if (item.error) {
+          extra = " · " + item.error;
+        }
+        html += '<div class="archive-item"><span class="archive-name" title="' + esc(shown) + '">' + esc(shown) + '</span><span class="archive-status ' + itemCls + '">' + esc(itemLabel + extra) + '</span></div>';
+      });
+      html += '</div>';
+    }
   });
   list.innerHTML = html;
 }
@@ -897,7 +1208,7 @@ function updateUploadStart() {
 function uploadOne(p, index) {
   return new Promise(function (resolve) {
     var xhr = new XMLHttpRequest();
-    var url = "/api/upload?path=" + encodeURIComponent(state.path) + "&name=" + encodeURIComponent(p.uploadName || p.name);
+    var url = "/api/upload?path=" + encodeURIComponent(state.uploadTarget) + "&name=" + encodeURIComponent(p.uploadName || p.name) + "&preserve=" + (state.uploadCreateFolders ? "1" : "0");
     xhr.open("POST", url);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = function (event) {
@@ -911,7 +1222,7 @@ function uploadOne(p, index) {
     };
     xhr.upload.onload = function () {
       p.status = "parsing";
-      p.message = "解析中";
+      p.message = p.result && p.result.archive ? "解压中" : "解析中";
       p.percent = 100;
       renderUploadPlan();
       updateUploadOverall();
@@ -943,6 +1254,9 @@ async function startUpload() {
   $("fileInput").disabled = true;
   $("folderInput").disabled = true;
   $("applyAll").disabled = true;
+  $("uploadTargetSelect").disabled = true;
+  $("uploadCreateFolder").disabled = true;
+  $("uploadNewFolder").disabled = true;
   var stats = { uploaded: 0, renamed: 0, duplicate: 0, skipped: 0, failed: 0, parseFailed: 0 };
   $("uploadOverall").hidden = false;
   updateUploadOverall();
@@ -977,7 +1291,27 @@ async function startUpload() {
     renderUploadPlan();
     var result = await uploadOne(p, index);
     p.result = result;
-    if (result.status === "uploaded") {
+    if (result.status === "archive") {
+      stats.uploaded += result.uploaded || 0;
+      stats.renamed += result.renamed || 0;
+      stats.duplicate += result.duplicates || 0;
+      stats.failed += result.failed || 0;
+      stats.parseFailed += result.parse_failed || 0;
+      p.percent = 100;
+      p.parseFailed = false;
+      p.archiveItems = result.items || [];
+      p.status = (result.failed && !(result.uploaded || 0) && !(result.duplicates || 0)) ? "error" : "uploaded";
+      if (p.status === "error") {
+        p.message = "压缩包内字体处理失败";
+      } else {
+        var pieces = ["已解压：" + (result.uploaded || 0) + " 个入库"];
+        if (result.renamed) pieces.push("重命名 " + result.renamed);
+        if (result.duplicates) pieces.push("重复跳过 " + result.duplicates);
+        if (result.failed) pieces.push("失败 " + result.failed);
+        if (result.parse_failed) pieces.push("解析失败 " + result.parse_failed);
+        p.message = pieces.join("，");
+      }
+    } else if (result.status === "uploaded") {
       stats.uploaded++;
       if (result.name && result.name !== p.name) stats.renamed++;
       p.status = "uploaded";
@@ -1005,6 +1339,9 @@ async function startUpload() {
   $("fileInput").disabled = false;
   $("folderInput").disabled = false;
   $("applyAll").disabled = false;
+  $("uploadTargetSelect").disabled = false;
+  $("uploadCreateFolder").disabled = false;
+  $("uploadNewFolder").disabled = false;
   updateUploadStart();
   var summary = "上传完成：成功 " + stats.uploaded + "，重命名 " + stats.renamed + "，重复跳过 " + stats.duplicate + "，手动跳过 " + stats.skipped + "，失败 " + stats.failed;
   if (stats.parseFailed) summary += "，解析失败 " + stats.parseFailed;
@@ -1012,6 +1349,7 @@ async function startUpload() {
   $("uploadSummary").textContent = summary;
   showToast(summary, stats.failed ? "error" : "info");
   updateUploadOverall();
+  expandTreePath(state.uploadTarget);
   await refreshAll();
 }
 
@@ -1041,7 +1379,7 @@ async function loadVersionInfo() {
     var parts = ["运行版本 " + (info.version || "dev")];
     if (info.commit) parts.push("提交 " + String(info.commit).slice(0, 7));
     if (info.build_time) parts.push("构建 " + info.build_time);
-    parts.push("页面资源 v=7");
+    parts.push("页面资源 v=12");
     box.innerHTML = parts.map(function (item) {
       return '<span class="version-chip">' + esc(item) + '</span>';
     }).join("");
