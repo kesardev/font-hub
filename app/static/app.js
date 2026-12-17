@@ -23,8 +23,15 @@ var state = {
   uploadTarget: "",
   uploadCreateFolders: false,
   uploadToken: 0,
+  uploadPickerExpanded: { "": true },
   folderParent: "",
   folderForUpload: false,
+  pendingRenameId: null,
+  renameExt: "",
+  detailFont: null,
+  pendingFolderDelete: "",
+  deleteFolderSummary: null,
+  pendingFolderRename: "",
   previewSettings: null,
   previewTexts: {},
   previewCoverage: null,
@@ -177,6 +184,8 @@ function renderTreeNodes(nodes, parentPath) {
       html += "<span class=\"tree-toggle tree-toggle-placeholder\" aria-hidden=\"true\">▸</span>";
     }
     html += "<button class=\"tree-item" + (state.path === path ? " active" : "") + "\" data-path=\"" + esc(path) + "\"><span class=\"tree-name\">" + esc(node.name) + "</span><span class=\"tree-count\">" + node.count + "</span></button>";
+    html += "<button type=\"button\" class=\"tree-rename\" data-rename-folder=\"" + esc(path) + "\" title=\"重命名文件夹\" aria-label=\"重命名文件夹 " + esc(node.name) + "\">✎</button>";
+    html += "<button type=\"button\" class=\"tree-delete\" data-delete-folder=\"" + esc(path) + "\" title=\"删除文件夹\" aria-label=\"删除文件夹 " + esc(node.name) + "\">×</button>";
     html += "</div>";
     if (hasChildren) {
       html += "<div class=\"tree-children\"" + (collapsed ? " hidden" : "") + ">" + renderTreeNodes(node.children, path) + "</div>";
@@ -313,7 +322,7 @@ function renderFolderRows(folders) {
     html += '<td class="muted">—</td>';
     html += '<td class="muted">—</td>';
     html += '<td class="num muted">—</td>';
-    html += '<td class="muted">' + (count ? count + " 个字体" : "空目录") + '</td>';
+    html += '<td class="muted">' + (count ? count + " 个字体" : "空目录") + ' <button type="button" class="row-rename" data-rename-folder="' + esc(path) + '">重命名</button> <button type="button" class="row-delete" data-delete-folder="' + esc(path) + '">删除</button></td>';
     html += '</tr>';
   });
   return html;
@@ -448,6 +457,7 @@ function hashRow(label, value, error) {
 }
 
 function renderDetail(data) {
+  state.detailFont = data;
   $("drawerTitle").textContent = data.name;
   var html = "<dl class=\"detail-grid\">";
   html += "<dt>文件名</dt><dd>" + esc(data.name) + "</dd>";
@@ -499,7 +509,7 @@ function renderDetail(data) {
   if (data.parse_error) {
     html += "<div class=\"error-box\">" + esc(data.parse_error) + "</div>";
   }
-  html += '<div class="detail-section detail-actions"><a class="btn ghost" href="/api/fonts/' + data.id + '/download" download>下载</a><button type="button" class="btn danger" data-delete-font="' + data.id + '">删除字体</button><span class="muted">默认移入回收站</span></div>';
+  html += '<div class="detail-section detail-actions"><a class="btn ghost" href="/api/fonts/' + data.id + '/download" download>下载</a><button type="button" class="btn ghost" data-rename-font="' + data.id + '">重命名</button><button type="button" class="btn danger" data-delete-font="' + data.id + '">删除字体</button><span class="muted">默认移入回收站</span></div>';
   $("drawerBody").innerHTML = html;
   initPreview(data);
 }
@@ -518,6 +528,7 @@ function closeDrawer() {
   state.previewCaseStyle = null;
   state.previewExpanded = {};
   state.previewCustom = "";
+  state.detailFont = null;
   $("drawer").hidden = true;
   $("drawerBackdrop").hidden = true;
 }
@@ -619,15 +630,47 @@ function bindEvents() {
   $("uploadModal").addEventListener("click", function (event) {
     if (event.target === $("uploadModal")) closeUpload();
   });
-  $("uploadTargetSelect").addEventListener("change", function () {
-    state.uploadTarget = this.value || "";
-    replanUpload();
+  $("uploadTargetButton").addEventListener("click", function (event) {
+    event.stopPropagation();
+    var panel = $("uploadTargetPanel");
+    panel.hidden = !panel.hidden;
+    this.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+    if (!panel.hidden) renderUploadTargetTree();
+  });
+  $("uploadTargetDone").addEventListener("click", function () {
+    $("uploadTargetPanel").hidden = true;
+    $("uploadTargetButton").setAttribute("aria-expanded", "false");
+  });
+  $("uploadTargetTree").addEventListener("click", function (event) {
+    event.stopPropagation();
+    var toggle = event.target.closest("[data-fp-toggle]");
+    if (toggle) {
+      var path = toggle.getAttribute("data-fp-toggle");
+      if (path === null) return;
+      if (state.uploadPickerExpanded[path]) delete state.uploadPickerExpanded[path];
+      else state.uploadPickerExpanded[path] = true;
+      renderUploadTargetTree();
+      return;
+    }
+    var pick = event.target.closest("[data-fp-select]");
+    if (!pick) return;
+    selectUploadTarget(pick.getAttribute("data-fp-select") || "");
+  });
+  document.addEventListener("click", function (event) {
+    var picker = $("uploadFolderPicker");
+    var panel = $("uploadTargetPanel");
+    if (!picker || !panel || panel.hidden) return;
+    if (!picker.contains(event.target)) {
+      panel.hidden = true;
+      $("uploadTargetButton").setAttribute("aria-expanded", "false");
+    }
   });
   $("uploadCreateFolder").addEventListener("change", function () {
     state.uploadCreateFolders = this.checked;
     replanUpload();
   });
   $("uploadNewFolder").addEventListener("click", function () {
+    $("uploadTargetPanel").hidden = true;
     openFolderModal(state.uploadTarget, true);
   });
   $("newFolderBtn").addEventListener("click", function () {
@@ -643,6 +686,37 @@ function bindEvents() {
     if (event.key === "Enter") {
       event.preventDefault();
       confirmCreateFolder();
+    }
+  });
+  $("renameClose").addEventListener("click", closeRenameModal);
+  $("renameCancel").addEventListener("click", closeRenameModal);
+  $("renameConfirm").addEventListener("click", confirmRenameFont);
+  $("renameModal").addEventListener("click", function (event) {
+    if (event.target === $("renameModal")) closeRenameModal();
+  });
+  $("renameName").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      confirmRenameFont();
+    }
+  });
+  $("deleteFolderClose").addEventListener("click", closeDeleteFolderModal);
+  $("deleteFolderCancel").addEventListener("click", closeDeleteFolderModal);
+  $("deleteFolderConfirm").addEventListener("click", confirmDeleteFolder);
+  $("deleteFolderPermanent").addEventListener("change", updateDeleteFolderHint);
+  $("deleteFolderModal").addEventListener("click", function (event) {
+    if (event.target === $("deleteFolderModal")) closeDeleteFolderModal();
+  });
+  $("renameFolderClose").addEventListener("click", closeRenameFolderModal);
+  $("renameFolderCancel").addEventListener("click", closeRenameFolderModal);
+  $("renameFolderConfirm").addEventListener("click", confirmRenameFolder);
+  $("renameFolderModal").addEventListener("click", function (event) {
+    if (event.target === $("renameFolderModal")) closeRenameFolderModal();
+  });
+  $("renameFolderName").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      confirmRenameFolder();
     }
   });
   $("fileInput").addEventListener("change", function (event) {
@@ -722,6 +796,16 @@ function bindEvents() {
     }
   });
   $("tree").addEventListener("click", function (event) {
+    var folderRename = event.target.closest("[data-rename-folder]");
+    if (folderRename) {
+      openRenameFolderModal(folderRename.getAttribute("data-rename-folder") || "");
+      return;
+    }
+    var folderDelete = event.target.closest("[data-delete-folder]");
+    if (folderDelete) {
+      requestDeleteFolder(folderDelete.getAttribute("data-delete-folder") || "");
+      return;
+    }
     var toggle = event.target.closest("[data-toggle]");
     if (toggle) {
       toggleTreeFolder(toggle.getAttribute("data-toggle"));
@@ -735,6 +819,16 @@ function bindEvents() {
     loadFonts();
   });
   $("fontRows").addEventListener("click", function (event) {
+    var folderRename = event.target.closest("[data-rename-folder]");
+    if (folderRename) {
+      openRenameFolderModal(folderRename.getAttribute("data-rename-folder") || "");
+      return;
+    }
+    var folderDelete = event.target.closest("[data-delete-folder]");
+    if (folderDelete) {
+      requestDeleteFolder(folderDelete.getAttribute("data-delete-folder") || "");
+      return;
+    }
     var dirRow = event.target.closest("[data-dir]");
     if (dirRow) {
       var dirPath = dirRow.getAttribute("data-dir") || "";
@@ -780,6 +874,11 @@ function bindEvents() {
   $("drawerClose").addEventListener("click", closeDrawer);
   $("drawerBackdrop").addEventListener("click", closeDrawer);
   $("drawerBody").addEventListener("click", function (event) {
+    var rename = event.target.closest("[data-rename-font]");
+    if (rename) {
+      openRenameModal(Number(rename.getAttribute("data-rename-font")));
+      return;
+    }
     var remove = event.target.closest("[data-delete-font]");
     if (remove) {
       openDeleteModal(Number(remove.getAttribute("data-delete-font")));
@@ -793,11 +892,19 @@ function bindEvents() {
   });
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") {
+      var panel = $("uploadTargetPanel");
+      if (panel) {
+        panel.hidden = true;
+        $("uploadTargetButton").setAttribute("aria-expanded", "false");
+      }
       closeDrawer();
       closeSettings();
       closeRecycle();
       closeDeleteModal();
       closeFolderModal();
+      closeRenameModal();
+      closeDeleteFolderModal();
+      closeRenameFolderModal();
     }
   });
   document.addEventListener("click", function (event) {
@@ -910,26 +1017,74 @@ async function stopHash() {
   }
 }
 
-function uploadFolderOptions(nodes, out) {
+function expandUploadPickerPath(path) {
+  state.uploadPickerExpanded[""] = true;
+  if (!path) return;
+  var parts = String(path).split("/");
+  var current = "";
+  for (var i = 0; i < parts.length; i++) {
+    current = current ? current + "/" + parts[i] : parts[i];
+    state.uploadPickerExpanded[current] = true;
+  }
+}
+
+function renderUploadTargetNodes(nodes, depth) {
+  var html = "";
   (nodes || []).forEach(function (node) {
     var path = node.path || node.name;
-    out.push({ path: path, label: "/" + path });
-    uploadFolderOptions(node.children, out);
+    var hasChildren = !!(node.children && node.children.length);
+    var expanded = hasChildren && !!state.uploadPickerExpanded[path];
+    var selected = state.uploadTarget === path;
+    html += '<div class="fp-row' + (selected ? " selected" : "") + '" style="padding-left:' + (8 + depth * 16) + 'px">';
+    if (hasChildren) {
+      html += '<button type="button" class="fp-toggle" data-fp-toggle="' + esc(path) + '" aria-label="' + (expanded ? "折叠 " : "展开 ") + esc(node.name) + '" aria-expanded="' + (expanded ? "true" : "false") + '">' + (expanded ? "▾" : "▸") + '</button>';
+    } else {
+      html += '<span class="fp-toggle fp-toggle-placeholder" aria-hidden="true">▸</span>';
+    }
+    html += '<button type="button" class="fp-name" data-fp-select="' + esc(path) + '">' + esc(node.name) + '</button>';
+    html += '</div>';
+    if (hasChildren && expanded) html += renderUploadTargetNodes(node.children, depth + 1);
   });
+  return html;
+}
+
+function renderUploadTargetTree() {
+  var root = state.tree;
+  var panel = $("uploadTargetPanel");
+  var label = state.uploadTarget ? "/" + state.uploadTarget : "根目录 /";
+  if ($("uploadTargetLabel")) $("uploadTargetLabel").textContent = label;
+  if ($("uploadTargetFoot")) $("uploadTargetFoot").textContent = "当前：" + label;
+  if ($("uploadTargetButton") && panel) $("uploadTargetButton").setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+  if (!root) {
+    $("uploadTargetTree").innerHTML = "";
+    return;
+  }
+  var hasChildren = !!(root.children && root.children.length);
+  var expanded = hasChildren && !!state.uploadPickerExpanded[""];
+  var selected = state.uploadTarget === "";
+  var html = '<div class="fp-row fp-root' + (selected ? " selected" : "") + '">';
+  if (hasChildren) {
+    html += '<button type="button" class="fp-toggle" data-fp-toggle="" aria-label="' + (expanded ? "折叠 " : "展开 ") + '根目录" aria-expanded="' + (expanded ? "true" : "false") + '">' + (expanded ? "▾" : "▸") + '</button>';
+  } else {
+    html += '<span class="fp-toggle fp-toggle-placeholder" aria-hidden="true">▸</span>';
+  }
+  html += '<button type="button" class="fp-name" data-fp-select="">根目录 /</button>';
+  html += '</div>';
+  if (hasChildren && expanded) html += renderUploadTargetNodes(root.children || [], 1);
+  $("uploadTargetTree").innerHTML = html;
 }
 
 function fillUploadTargets() {
-  var select = $("uploadTargetSelect");
-  var options = [{ path: "", label: "根目录 /" }];
-  if (state.tree) uploadFolderOptions(state.tree.children || [], options);
-  var known = options.some(function (opt) { return opt.path === state.uploadTarget; });
-  if (!known) state.uploadTarget = "";
-  var html = "";
-  options.forEach(function (opt) {
-    html += '<option value="' + esc(opt.path) + '">' + esc(opt.label) + "</option>";
-  });
-  select.innerHTML = html;
-  select.value = state.uploadTarget;
+  if (state.uploadTarget && !findTreeNode(state.tree, state.uploadTarget)) state.uploadTarget = "";
+  expandUploadPickerPath(state.uploadTarget);
+  renderUploadTargetTree();
+}
+
+function selectUploadTarget(path) {
+  state.uploadTarget = path || "";
+  expandUploadPickerPath(state.uploadTarget);
+  renderUploadTargetTree();
+  replanUpload();
 }
 
 function openUpload() {
@@ -942,7 +1097,9 @@ function openUpload() {
   state.uploadTarget = state.path || "";
   state.uploadCreateFolders = false;
   state.uploadToken++;
+  state.uploadPickerExpanded = { "": true };
   $("uploadModal").hidden = false;
+  $("uploadTargetPanel").hidden = true;
   fillUploadTargets();
   $("uploadCreateFolder").checked = false;
   $("uploadList").innerHTML = '<div class="muted">尚未选择文件</div>';
@@ -960,6 +1117,7 @@ function closeUpload() {
     return;
   }
   $("uploadModal").hidden = true;
+  $("uploadTargetPanel").hidden = true;
   state.uploadToken++;
 }
 
@@ -1002,7 +1160,9 @@ async function confirmCreateFolder() {
     renderTree();
     if (state.folderForUpload) {
       state.uploadTarget = data.path;
+      expandUploadPickerPath(data.path);
       fillUploadTargets();
+      $("uploadTargetPanel").hidden = true;
       replanUpload();
     } else {
       state.path = data.path;
@@ -1014,6 +1174,221 @@ async function confirmCreateFolder() {
     $("folderHint").textContent = err.message;
   } finally {
     $("folderConfirm").disabled = false;
+  }
+}
+
+function openRenameModal(id) {
+  var data = state.detailFont;
+  if (!data || Number(data.id) !== Number(id)) {
+    showToast("请先打开字体详情再重命名", "error");
+    return;
+  }
+  var name = String(data.name || "");
+  var dot = name.lastIndexOf(".");
+  var stem = dot > 0 ? name.slice(0, dot) : name;
+  var ext = dot > 0 ? name.slice(dot) : "";
+  var slash = data.rel_path.lastIndexOf("/");
+  state.pendingRenameId = Number(id);
+  state.renameExt = ext;
+  $("renamePathHint").textContent = "目录：" + (slash >= 0 ? "/" + data.rel_path.slice(0, slash) : "/");
+  $("renameExt").textContent = ext || "";
+  $("renameName").value = stem;
+  $("renameHint").textContent = "只修改文件名，不改变所在目录、文件内容和权限。";
+  $("renameConfirm").disabled = false;
+  $("renameModal").hidden = false;
+  setTimeout(function () {
+    $("renameName").focus();
+    $("renameName").select();
+  }, 0);
+}
+
+function closeRenameModal() {
+  $("renameModal").hidden = true;
+  state.pendingRenameId = null;
+  $("renameConfirm").disabled = false;
+}
+
+async function confirmRenameFont() {
+  var id = state.pendingRenameId;
+  if (!id) return;
+  var stem = $("renameName").value.trim();
+  if (!stem) {
+    $("renameHint").textContent = "请输入新的文件名。";
+    $("renameName").focus();
+    return;
+  }
+  var newName = stem + (state.renameExt || "");
+  $("renameConfirm").disabled = true;
+  try {
+    var result = await fetchJSON("/api/fonts/" + id + "/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName })
+    });
+    closeRenameModal();
+    showToast(result.status === "unchanged" ? "文件名未变化" : "已重命名为 " + result.name);
+    await refreshAll();
+    await openDetail(id);
+  } catch (err) {
+    $("renameHint").textContent = "重命名失败：" + err.message;
+  } finally {
+    $("renameConfirm").disabled = false;
+  }
+}
+
+async function requestDeleteFolder(path) {
+  if (!path) return;
+  try {
+    var summary = await fetchJSON("/api/folders/summary?path=" + encodeURIComponent(path));
+    if (summary.empty) {
+      try {
+        await deleteFolderNow(path, false, summary);
+      } catch (err) {
+        showToast("删除文件夹失败：" + err.message, "error");
+      }
+      return;
+    }
+    state.pendingFolderDelete = path;
+    state.deleteFolderSummary = summary;
+    $("deleteFolderTarget").textContent = "/" + path;
+    $("deleteFolderPermanent").checked = false;
+    $("deleteFolderDetail").textContent = "";
+    $("deleteFolderModal").hidden = false;
+    updateDeleteFolderHint();
+  } catch (err) {
+    showToast("读取文件夹失败：" + err.message, "error");
+  }
+}
+
+function updateDeleteFolderHint() {
+  var s = state.deleteFolderSummary;
+  var permanent = $("deleteFolderPermanent").checked;
+  if (!s) return;
+  var parts = [];
+  if (s.fonts) parts.push(s.fonts + " 个字体");
+  if (s.subfolders) parts.push(s.subfolders + " 个子文件夹");
+  if (s.other_files) parts.push(s.other_files + " 个其他文件");
+  var hint = "该文件夹非空，包含 " + parts.join("、") + "。删除后将移除整个目录：";
+  hint += permanent
+    ? "其中的字体将被永久删除，无法恢复。"
+    : "其中的字体会移入回收站，可单独恢复。";
+  if (s.other_files) hint += "其他文件会被永久删除。";
+  else hint += "空目录会一并删除。";
+  $("deleteFolderHint").textContent = hint;
+  if (s.fonts) {
+    $("deleteFolderConfirm").textContent = permanent ? "永久删除文件夹" : "移入回收站并删除文件夹";
+  } else {
+    $("deleteFolderConfirm").textContent = permanent ? "永久删除文件夹" : "删除文件夹";
+  }
+  $("deleteFolderConfirm").disabled = false;
+}
+
+function closeDeleteFolderModal() {
+  $("deleteFolderModal").hidden = true;
+  state.pendingFolderDelete = "";
+  state.deleteFolderSummary = null;
+  $("deleteFolderConfirm").disabled = false;
+}
+
+async function deleteFolderNow(path, permanent, summary) {
+  var result = await fetchJSON("/api/folders?path=" + encodeURIComponent(path) + "&permanent=" + (permanent ? "true" : "false") + "&recursive=true", {
+    method: "DELETE"
+  });
+  if (state.path === path || state.path.indexOf(path + "/") === 0) {
+    state.path = "";
+    state.page = 1;
+  }
+  if (state.detailFont && state.detailFont.rel_path.indexOf(path + "/") === 0) {
+    closeDrawer();
+  }
+  await refreshAll();
+  var text = "已删除文件夹 /" + result.path;
+  if (result.fonts) {
+    text += "：" + result.fonts + " 个字体" + (permanent ? "已永久删除" : "已移入回收站");
+  } else if (summary && summary.subfolders) {
+    text += "（含空子文件夹）";
+  }
+  showToast(text);
+  return result;
+}
+
+async function confirmDeleteFolder() {
+  var path = state.pendingFolderDelete;
+  if (!path) return;
+  var permanent = $("deleteFolderPermanent").checked;
+  $("deleteFolderConfirm").disabled = true;
+  try {
+    await deleteFolderNow(path, permanent, state.deleteFolderSummary);
+    closeDeleteFolderModal();
+  } catch (err) {
+    $("deleteFolderHint").textContent = "删除失败：" + err.message;
+    $("deleteFolderConfirm").disabled = false;
+  }
+}
+
+function openRenameFolderModal(path) {
+  if (!path) return;
+  var slash = path.lastIndexOf("/");
+  var parent = slash >= 0 ? path.slice(0, slash) : "";
+  var name = slash >= 0 ? path.slice(slash + 1) : path;
+  state.pendingFolderRename = path;
+  $("renameFolderParentHint").textContent = "位置：" + (parent ? "/" + parent : "/");
+  $("renameFolderName").value = name;
+  $("renameFolderHint").textContent = "只修改文件夹名称，不改动其中的文件内容和权限。";
+  $("renameFolderConfirm").disabled = false;
+  $("renameFolderModal").hidden = false;
+  setTimeout(function () {
+    $("renameFolderName").focus();
+    $("renameFolderName").select();
+  }, 0);
+}
+
+function closeRenameFolderModal() {
+  $("renameFolderModal").hidden = true;
+  state.pendingFolderRename = "";
+  $("renameFolderConfirm").disabled = false;
+}
+
+function replacePathPrefix(value, oldPath, newPath) {
+  if (value === oldPath) return newPath;
+  if (value.indexOf(oldPath + "/") === 0) return newPath + value.slice(oldPath.length);
+  return value;
+}
+
+async function confirmRenameFolder() {
+  var oldPath = state.pendingFolderRename;
+  if (!oldPath) return;
+  var name = $("renameFolderName").value.trim();
+  if (!name) {
+    $("renameFolderHint").textContent = "请输入新的文件夹名称。";
+    $("renameFolderName").focus();
+    return;
+  }
+  $("renameFolderConfirm").disabled = true;
+  try {
+    var result = await fetchJSON("/api/folders/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: oldPath, name: name })
+    });
+    var newPath = result.path || oldPath;
+    closeRenameFolderModal();
+    showToast(result.status === "unchanged" ? "文件夹名称未变化" : "已重命名文件夹 /" + newPath);
+    if (state.path === oldPath || state.path.indexOf(oldPath + "/") === 0) {
+      state.path = replacePathPrefix(state.path, oldPath, newPath);
+    }
+    if (state.uploadTarget === oldPath || state.uploadTarget.indexOf(oldPath + "/") === 0) {
+      state.uploadTarget = replacePathPrefix(state.uploadTarget, oldPath, newPath);
+    }
+    if (state.detailFont && state.detailFont.rel_path.indexOf(oldPath + "/") === 0) {
+      closeDrawer();
+    }
+    expandTreePath(newPath);
+    await refreshAll();
+  } catch (err) {
+    $("renameFolderHint").textContent = "重命名失败：" + err.message;
+  } finally {
+    $("renameFolderConfirm").disabled = false;
   }
 }
 
@@ -1254,7 +1629,8 @@ async function startUpload() {
   $("fileInput").disabled = true;
   $("folderInput").disabled = true;
   $("applyAll").disabled = true;
-  $("uploadTargetSelect").disabled = true;
+  $("uploadTargetButton").disabled = true;
+  $("uploadTargetPanel").hidden = true;
   $("uploadCreateFolder").disabled = true;
   $("uploadNewFolder").disabled = true;
   var stats = { uploaded: 0, renamed: 0, duplicate: 0, skipped: 0, failed: 0, parseFailed: 0 };
@@ -1339,7 +1715,7 @@ async function startUpload() {
   $("fileInput").disabled = false;
   $("folderInput").disabled = false;
   $("applyAll").disabled = false;
-  $("uploadTargetSelect").disabled = false;
+  $("uploadTargetButton").disabled = false;
   $("uploadCreateFolder").disabled = false;
   $("uploadNewFolder").disabled = false;
   updateUploadStart();
@@ -1379,7 +1755,7 @@ async function loadVersionInfo() {
     var parts = ["运行版本 " + (info.version || "dev")];
     if (info.commit) parts.push("提交 " + String(info.commit).slice(0, 7));
     if (info.build_time) parts.push("构建 " + info.build_time);
-    parts.push("页面资源 v=12");
+    parts.push("页面资源 v=13");
     box.innerHTML = parts.map(function (item) {
       return '<span class="version-chip">' + esc(item) + '</span>';
     }).join("");

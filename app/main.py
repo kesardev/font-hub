@@ -165,6 +165,63 @@ def create_folder(body: FolderCreateBody):
     return {"status": "created", "path": rel}
 
 
+@app.get("/api/folders/summary")
+def get_folder_summary(path: str):
+    conn = db.connect()
+    try:
+        try:
+            return upload.folder_summary(conn, path)
+        except upload.UploadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="文件夹不存在") from exc
+    finally:
+        conn.close()
+
+
+@app.delete("/api/folders")
+def delete_folder(path: str, permanent: bool = False, recursive: bool = False):
+    _ensure_mutation_allowed()
+    conn = db.connect()
+    try:
+        try:
+            return upload.delete_folder(conn, path, permanent, recursive)
+        except upload.FolderNotEmpty as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except upload.UploadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="文件夹不存在") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"文件操作失败: {exc}") from exc
+    finally:
+        conn.close()
+
+
+class RenameFolderBody(BaseModel):
+    path: str
+    name: str
+
+
+@app.post("/api/folders/rename")
+def rename_folder(body: RenameFolderBody):
+    _ensure_mutation_allowed()
+    conn = db.connect()
+    try:
+        try:
+            return upload.rename_folder(conn, body.path, body.name)
+        except upload.RenameConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except upload.UploadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="文件夹不存在") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"文件操作失败: {exc}") from exc
+    finally:
+        conn.close()
+
+
 @app.get("/api/fonts")
 def list_fonts(
     path: str = "",
@@ -424,6 +481,32 @@ def delete_font(font_id: int, permanent: bool = False):
         try:
             return recycle.delete_font(conn, data, permanent)
         except recycle.RecycleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="字体文件不存在") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"文件操作失败: {exc}") from exc
+    finally:
+        conn.close()
+
+
+class RenameFontBody(BaseModel):
+    name: str
+
+
+@app.post("/api/fonts/{font_id}/rename")
+def rename_font(font_id: int, body: RenameFontBody):
+    _ensure_mutation_allowed()
+    conn = db.connect()
+    try:
+        data = db.get_font(conn, font_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="字体不存在")
+        try:
+            return upload.rename_font(conn, data, body.name)
+        except upload.RenameConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except upload.UploadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="字体文件不存在") from exc

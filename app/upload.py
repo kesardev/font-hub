@@ -36,6 +36,10 @@ class FolderExists(UploadError):
     pass
 
 
+class FolderNotEmpty(UploadError):
+    pass
+
+
 class ArchiveError(UploadError):
     pass
 
@@ -62,6 +66,10 @@ def normalize_rel(value: str) -> str:
             raise UploadError("路径片段过长")
         parts.append(part)
     return "/".join(parts)
+
+
+def _like(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
 def resolve_target(folder: str, name: str) -> tuple[str, Path]:
@@ -118,6 +126,221 @@ def create_folder(parent: str, name: str) -> str:
     except OSError as exc:
         raise UploadError(f"创建文件夹失败：{exc}") from exc
     return rel
+
+
+def _resolve_folder(path: str) -> tuple[str, Path]:
+    rel = normalize_rel(path)
+    if not rel:
+        raise UploadError("不能删除根目录")
+    root = FONT_ROOT.resolve()
+    candidate = (root / rel).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise UploadError("目标路径越界") from exc
+    if candidate == root:
+        raise UploadError("目标路径无效")
+    return rel, candidate
+
+
+def folder_summary(conn, path: str) -> dict:
+    rel, target = _resolve_folder(path)
+    if not target.exists():
+        raise FileNotFoundError(rel)
+    if not target.is_dir():
+        raise UploadError("目标不是文件夹")
+    rows = conn.execute(
+        "SELECT rel_path FROM fonts WHERE present=1 AND rel_path LIKE ? ESCAPE '!'",
+        (_like(rel) + "/%",),
+    ).fetchall()
+    db_paths = {row["rel_path"] for row in rows}
+    root = FONT_ROOT.resolve()
+    disk_files = set()
+    subfolders = 0
+    for current, dirnames, filenames in os.walk(target, followlinks=False):
+        subfolders += len(dirnames)
+        for name in filenames:
+            full = Path(current) / name
+            disk_files.add(full.relative_to(root).as_posix())
+    fonts = len(db_paths)
+    other_files = len([item for item in disk_files if item not in db_paths])
+    return {
+        "path": rel,
+        "fonts": fonts,
+        "subfolders": subfolders,
+        "other_files": other_files,
+        "empty": len(disk_files) == 0,
+    }
+
+
+def delete_folder(conn, path: str, permanent: bool = False, recursive: bool = False) -> dict:
+    from . import recycle
+
+    summary = folder_summary(conn, path)
+    rel, target = _resolve_folder(summary["path"])
+    if not summary["empty"] and not recursive:
+        parts = []
+        if summary["fonts"]:
+            parts.append(f"{summary['fonts']} 个字体")
+        if summary["subfolders"]:
+            parts.append(f"{summary['subfolders']} 个子文件夹")
+        if summary["other_files"]:
+            parts.append(f"{summary['other_files']} 个其他文件")
+        detail = "、".join(parts) if parts else "存在内容"
+        raise FolderNotEmpty(f"文件夹非空（{detail}），请确认后递归删除")
+    rows = conn.execute(
+        "SELECT * FROM fonts WHERE present=1 AND rel_path LIKE ? ESCAPE '!' ORDER BY rel_path",
+        (_like(rel) + "/%",),
+    ).fetchall()
+    recycled = 0
+    deleted = 0
+    for row in rows:
+        data = dict(row)
+        try:
+            result = recycle.delete_font(conn, data, permanent)
+        except FileNotFoundError:
+            db.delete_font_row(conn, int(data["id"]))
+            conn.commit()
+            deleted += 1
+            continue
+        if result.get("mode") == "recycled":
+            recycled += 1
+        else:
+            deleted += 1
+    if target.exists():
+        shutil.rmtree(target)
+    return {
+        "status": "deleted",
+        "path": rel,
+        "mode": "deleted" if permanent else "recycled",
+        "fonts": len(rows),
+        "recycled": recycled,
+        "deleted": deleted,
+        "subfolders": summary["subfolders"],
+        "other_files": summary["other_files"],
+    }
+
+
+class RenameConflict(UploadError):
+    pass
+
+
+def rename_folder(conn, path: str, raw_name: str) -> dict:
+    old_rel, old_target = _resolve_folder(path)
+    name = (raw_name or "").strip()
+    if not name:
+        raise UploadError("文件夹名称不能为空")
+    if "/" in name or "\\" in name or "\x00" in name:
+        raise UploadError("文件夹名称不能包含路径分隔符")
+    if name in (".", "..") or name.startswith("."):
+        raise UploadError("文件夹名称无效")
+    if len(name) > 255:
+        raise UploadError("文件夹名称过长")
+    parent = old_rel.rsplit("/", 1)[0] if "/" in old_rel else ""
+    new_rel = normalize_rel((parent + "/" + name) if parent else name)
+    if new_rel == old_rel:
+        return {"status": "unchanged", "old_path": old_rel, "path": old_rel, "name": name, "fonts": 0}
+    if not old_target.exists():
+        raise FileNotFoundError(old_rel)
+    if not old_target.is_dir():
+        raise UploadError("目标不是文件夹")
+    root = FONT_ROOT.resolve()
+    new_target = (root / new_rel).resolve()
+    try:
+        new_target.relative_to(root)
+    except ValueError as exc:
+        raise UploadError("目标路径越界") from exc
+    if new_target.exists():
+        raise RenameConflict("目标文件夹已存在")
+    conflict = conn.execute(
+        "SELECT 1 FROM fonts WHERE rel_path LIKE ? ESCAPE '!' LIMIT 1",
+        (_like(new_rel) + "/%",),
+    ).fetchone()
+    if conflict is not None:
+        raise RenameConflict("目标文件夹已存在")
+    rows = conn.execute(
+        "SELECT id, rel_path FROM fonts WHERE present=1 AND rel_path LIKE ? ESCAPE '!'",
+        (_like(old_rel) + "/%",),
+    ).fetchall()
+    try:
+        os.rename(old_target, new_target)
+    except OSError as exc:
+        raise UploadError(f"重命名失败：{exc}") from exc
+    prefix_len = len(old_rel) + 1
+    try:
+        for row in rows:
+            old_path = row["rel_path"]
+            new_path = new_rel + "/" + old_path[prefix_len:]
+            conn.execute(
+                "UPDATE fonts SET rel_path=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (new_path, int(row["id"])),
+            )
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        try:
+            os.rename(new_target, old_target)
+        except OSError:
+            fonts.log.exception("failed to roll back folder rename for %s", old_rel)
+        raise UploadError("重命名失败：无法更新字体记录") from exc
+    return {"status": "renamed", "old_path": old_rel, "path": new_rel, "name": name, "fonts": len(rows)}
+
+
+def rename_font(conn, data: dict, raw_name: str) -> dict:
+    new_name = (raw_name or "").strip()
+    if not new_name:
+        raise UploadError("文件名不能为空")
+    if "/" in new_name or "\\" in new_name or "\x00" in new_name:
+        raise UploadError("文件名不能包含路径分隔符")
+    if new_name in (".", "..") or new_name.startswith("."):
+        raise UploadError("文件名无效")
+    if len(new_name) > 255:
+        raise UploadError("文件名过长")
+    suffix = Path(new_name).suffix.lower()
+    if suffix not in SCAN_EXTENSIONS:
+        raise UploadError("不支持的字体格式")
+    old_rel = data["rel_path"]
+    parent = old_rel.rsplit("/", 1)[0] if "/" in old_rel else ""
+    new_rel = normalize_rel((parent + "/" + new_name) if parent else new_name)
+    if new_rel == old_rel:
+        return {"status": "unchanged", "id": int(data["id"]), "rel_path": old_rel, "name": data["name"]}
+    old_path = fonts.safe_font_path(old_rel)
+    _, new_path = resolve_target(parent, new_name)
+    if not old_path.is_file():
+        raise FileNotFoundError(old_rel)
+    if new_path.exists():
+        raise RenameConflict("目标文件名已存在")
+    exists = conn.execute(
+        "SELECT id FROM fonts WHERE rel_path=? AND id<>?",
+        (new_rel, int(data["id"])),
+    ).fetchone()
+    if exists is not None:
+        raise RenameConflict("目标文件名已存在")
+    try:
+        os.rename(old_path, new_path)
+    except OSError as exc:
+        raise UploadError(f"重命名失败：{exc}") from exc
+    try:
+        conn.execute(
+            "UPDATE fonts SET rel_path=?, name=?, ext=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (new_rel, new_name, suffix, int(data["id"])),
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        try:
+            os.rename(new_path, old_path)
+        except OSError:
+            fonts.log.exception("failed to roll back rename for %s", old_rel)
+        raise UploadError("重命名失败：无法更新字体记录") from exc
+    return {
+        "status": "renamed",
+        "id": int(data["id"]),
+        "old_rel_path": old_rel,
+        "rel_path": new_rel,
+        "name": new_name,
+        "ext": suffix,
+    }
 
 
 def suggest_name(

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FontHub · 字体库</title>
-  <link rel="stylesheet" href="/static/style.css?v=12">
+  <link rel="stylesheet" href="/static/style.css?v=13">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg?v=6">
 </head>
 <body>
@@ -151,9 +151,21 @@
       </div>
       <div class="modal-body">
         <div class="upload-target">
-          <label for="uploadTargetSelect">目标文件夹</label>
-          <select id="uploadTargetSelect" class="select upload-path-select"></select>
-          <button id="uploadNewFolder" class="btn ghost" type="button">新建文件夹</button>
+          <label>目标文件夹</label>
+          <div class="folder-picker" id="uploadFolderPicker">
+            <button id="uploadTargetButton" class="folder-picker-button" type="button" aria-haspopup="true" aria-expanded="false" title="选择上传目标文件夹">
+              <span id="uploadTargetLabel">根目录 /</span>
+              <span class="folder-picker-caret">▾</span>
+            </button>
+            <button id="uploadNewFolder" class="btn ghost" type="button">新建文件夹</button>
+            <div id="uploadTargetPanel" class="folder-picker-panel" hidden>
+              <div id="uploadTargetTree" class="folder-picker-tree"></div>
+              <div class="folder-picker-foot">
+                <span id="uploadTargetFoot" class="muted"></span>
+                <button id="uploadTargetDone" class="btn primary" type="button">完成</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="dropzone" id="dropzone">
           <div class="drop-title">拖入字体文件</div>
@@ -246,6 +258,69 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=12"></script>
+  <div class="modal-backdrop" id="renameModal" hidden>
+    <div class="modal-card modal-small">
+      <div class="modal-head">
+        <div>
+          <div class="drawer-kicker">字体文件</div>
+          <h2>重命名字体</h2>
+        </div>
+        <button id="renameClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" id="renamePathHint">目录：/</p>
+        <div class="rename-input-row">
+          <input id="renameName" class="folder-input" type="text" maxlength="255" placeholder="输入新的文件名" autocomplete="off">
+          <span id="renameExt" class="rename-ext"></span>
+        </div>
+        <p class="muted" id="renameHint">只修改文件名，不改变所在目录、文件内容和权限。</p>
+        <div class="upload-toolbar">
+          <button id="renameCancel" class="btn ghost" type="button">取消</button>
+          <button id="renameConfirm" class="btn primary" type="button">重命名</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="deleteFolderModal" hidden>
+    <div class="modal-card modal-small">
+      <div class="modal-head">
+        <div>
+          <div class="drawer-kicker">删除文件夹</div>
+          <h2 id="deleteFolderTarget">-</h2>
+        </div>
+        <button id="deleteFolderClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="deleteFolderHint" class="muted">正在检查文件夹内容...</p>
+        <label class="check"><input id="deleteFolderPermanent" type="checkbox"> 跳过回收站，永久删除其中的字体</label>
+        <p class="muted" id="deleteFolderDetail"></p>
+        <div class="upload-toolbar">
+          <button id="deleteFolderCancel" class="btn ghost" type="button">取消</button>
+          <button id="deleteFolderConfirm" class="btn danger" type="button" disabled>删除文件夹</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="renameFolderModal" hidden>
+    <div class="modal-card modal-small">
+      <div class="modal-head">
+        <div>
+          <div class="drawer-kicker">文件夹</div>
+          <h2>重命名文件夹</h2>
+        </div>
+        <button id="renameFolderClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" id="renameFolderParentHint">位置：/</p>
+        <input id="renameFolderName" class="folder-input" type="text" maxlength="255" placeholder="输入新的文件夹名称" autocomplete="off">
+        <p class="muted" id="renameFolderHint">只修改文件夹名称，不改动其中的文件内容和权限。</p>
+        <div class="upload-toolbar">
+          <button id="renameFolderCancel" class="btn ghost" type="button">取消</button>
+          <button id="renameFolderConfirm" class="btn primary" type="button">重命名</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>
